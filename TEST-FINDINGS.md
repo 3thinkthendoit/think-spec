@@ -19,7 +19,7 @@
 | # | 严重度 | 现象 | 根因 | 处置 |
 |---|---|---|---|---|
 | T-01 | 中 | `tpad_get_project` 单次返回约 15k token，init 只需要 `project` 与 `bindings[].states` | 响应带完整 `fieldTemplates` | 已修（integrations 补读取提示） |
-| T-02 | 低 | 访问不存在的 tpad 项目 ID 返回 `404 (RESOURCE_NOT_FOUND): [object Object]` | 运行中的 MCP 还是旧版本（源码已修，需重启 MCP 才生效） | 源码已修并有单测；待用户重启 MCP |
+| T-02 | 低 | 访问不存在的 tpad 项目 ID 返回 `404 (RESOURCE_NOT_FOUND): [object Object]` | 运行中的 MCP 还是旧版本（源码已修，需重启 MCP 才生效） | 已修已验证：think-tpad `e1b284b4`；用新代码起子进程复现同一请求返回 `{}`；IDE 里的 MCP 重启后生效 |
 | T-03 | 中 | 同一天对同名变更第二次归档被拒：`归档目标已存在 ...\2026-12-01-add-login`，且此时变更目录已建、任务已写完，只能改名或次日再归档 | `archive` 目标目录名是 `日期-变更名`，没有序号；`new` 又允许在归档后重建同名变更 | 已修 |
 | T-04 | 低 | `new -x` 这类以 `-` 开头的名字，argparse 报 usage（exit 2），不是友好的"变更名非法"提示 | 参数在进入 `cmd_new` 前就被 argparse 当成选项 | 不修：行为正确，仅文案不同 |
 | T-05 | 中 | 归档生成的主规格 `## Purpose` 永远是 `(待补充)`，且之后没有任何环节提醒补。`pending --json` / 知识库推出去的就是这个占位符 | `merge_block` 新建主规格时写死占位；`brownfield.md` 只在存量 init 时要求写 Purpose，绿地项目的 add-* 归档没有对应步骤 | 已修（归档提示） |
@@ -56,7 +56,7 @@
 | 已修（仅文档） | T-01 T-25 T-26 T-27 |
 | 不修（有理由） | T-04 T-11 T-12 T-17 |
 | 无问题 | T-22 T-28 |
-| 待用户操作 | T-02（tpad-mcp 源码已修并有单测；MCP 直接运行 `src/index.js`，重启 IDE / 重连 MCP 后生效） |
+| 待用户操作 | T-02（源码已修、已单测、已用新代码复现验证；IDE 里的 MCP 进程重启后生效） |
 
 T-05、T-10 只做提示不做拦截；T-09 只做警告不做阻断（取舍见变更 `fix-multi-project-findings` 的设计文档）。
 
@@ -71,4 +71,6 @@ T-05、T-10 只做提示不做拦截；T-09 只做警告不做阻断（取舍见
 - tpad 工作项 8、9（项目 4）停在 `verifying`：`verifying → closed` 要求操作者是验证人且不是修复人，密钥用户自己修自己验的 bug 无法关闭，需换验证人或由用户明确同意 `overrideActor`。
 - bug 的流转（`new → confirmed → fixing → verifying → closed`）与需求不同，`tpad_states` 只映射需求；已写进 `integrations.md`。
 - doc-share "非法入参返回 500"：本轮用不存在的项目 / 分类 / 文档 ID 实测 create 与 update，均返回 400 / 404，无法复现，未改代码。
+- doc-share 启动方式：README 就是前台运行 `doc-share -config config.yaml`，机器上没有服务 / 计划任务 / 启动脚本，所以没有可"接回"的机制。当前运行的进程就是带 `pgfts.go` 修复的构建（`doc-share` 仓库已提交）。要开机自启需要另注册计划任务或服务。
+- 提交记录：`think-spec` 已推到 GitHub `3thinkthendoit/think-spec`（main）；`think-tpad` `e1b284b4` 只含 `client.js` / `index.js` 中我的 hunk 与新增单测，`resolveTransition` 等你的改动仍留在工作区；`doc-share` 只提交了 `pgfts.go`。两个 Go 仓库都只 commit、未 push。
 
