@@ -74,3 +74,11 @@ T-05、T-10 只做提示不做拦截；T-09 只做警告不做阻断（取舍见
 - doc-share 启动方式：README 就是前台运行 `doc-share -config config.yaml`，机器上没有服务 / 计划任务 / 启动脚本，所以没有可"接回"的机制。当前运行的进程就是带 `pgfts.go` 修复的构建（`doc-share` 仓库已提交）。要开机自启需要另注册计划任务或服务。
 - 提交记录：`think-spec` 已推到 GitHub `3thinkthendoit/think-spec`（main）；`think-tpad` `e1b284b4` 只含 `client.js` / `index.js` 中我的 hunk 与新增单测，`resolveTransition` 等你的改动仍留在工作区；`doc-share` 只提交了 `pgfts.go`。两个 Go 仓库都只 commit、未 push。
 
+## 双轮代码审查（2026-12-01，基于 `4648c7d`）
+范围：`spec_cli.py` 全量、`tests/test_cli.py`、`doc-share/internal/search/pgfts.go`。已修（均补了回归用例，未提交）：
+- **P1** `archive` 不校验变更名：`archive ../outside` 会把 `changes/` 之外的目录 move 进归档。修法：与 `new` 共用 `check_change_name`。
+- **P2** `sync` 日志：`ok/skip` 与整个能力的起点比较，前一块真的改了之后，已合并过的块也显示 `ok`。修法：逐块比较。
+- **P2** `pgfts.go` 按 `cfgname` 查 `pg_ts_config` 取首行，多 schema 同名时可能拿错；改为 `?::regconfig::text`，与非限定名引用同一套 search_path 规则。
+
+未修（P3，记录）：`validate` 对每个进行中变更各解析一遍其他变更（O(n²)）；`find_blocks` 对主规格重名需求静默覆盖、`check` 不报重名；任务引用只按需求名匹配、不含 capability；`load_config` 混用 Tab 缩进会错位、`set_link` 的 `splitlines()` 会规范化罕见的 Unicode 行分隔符；`client.js` 在 detail 为 `undefined` 时文案为 "undefined"（既有行为，非回归）。
+

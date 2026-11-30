@@ -275,10 +275,12 @@ def sync(cdir, root, force=False):
         for sec, items in parse_delta(read(df)).items():
             for name, block in items:
                 try:
-                    text = merge_block(text, cap, sec, name, block)
+                    merged = merge_block(text, cap, sec, name, block)
                 except ValueError as e:
                     sys.exit(f"  [x] {e}（未写入任何文件）")
-                log.append(f"  [{'ok' if text != before else 'skip'}] {sec:<8} {cap} / {name}")
+                # 和本块合并前的文本比：和 before 比的话，前面有一块真的改了，后面已合并过的也会显示 ok
+                log.append(f"  [{'ok' if merged != text else 'skip'}] {sec:<8} {cap} / {name}")
+                text = merged
                 if sec != "REMOVED" and not SCEN_RE.search(existing_block(text, name) or ""):
                     noscen.append(f"{cap}/{name}")
         if text != before:
@@ -326,11 +328,18 @@ def cmd_init(args):
     print("下一步: 填写 steering/*.md；存量项目可让 AI 扫描代码后生成 specs/<capability>/spec.md。")
 
 
+CHANGE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
+
+
+def check_change_name(name):
+    """只允许 kebab-case：含分隔符或 '..' 的名字会把文件写到 changes/ 之外（new 创建、archive 移动）。"""
+    if not CHANGE_NAME_RE.fullmatch(name):
+        sys.exit(f"变更名非法: '{name}'。只能使用小写字母、数字、'-'、'_'，且以字母或数字开头")
+
+
 def cmd_new(args):
     root = require_root()
-    # 只允许 kebab-case，防止 '../x' 或含分隔符的名字把文件写到 changes/ 之外
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.change):
-        sys.exit(f"变更名非法: '{args.change}'。只能使用小写字母、数字、'-'、'_'，且以字母或数字开头")
+    check_change_name(args.change)
     cdir = root / "changes" / args.change
     if cdir.exists():
         sys.exit(f"变更已存在: {cdir}")
@@ -409,6 +418,8 @@ def cmd_sync(args):
 
 def cmd_archive(args):
     root = require_root()
+    # 和 new 同一规则：否则 '../..' 这类名字会让 change_dir 命中 changes/ 之外的目录并被 move 进归档
+    check_change_name(args.change)
     cdir = change_dir(root, args.change)
     t = parse_tasks(read(cdir / "tasks.md"))
     if t and not all(x[0] for x in t) and not args.force:

@@ -111,6 +111,32 @@ class TestArchiveGuards(Base):
         self.assertNotEqual(c, 0)
         self.assertIn("同名", o)
 
+    def test_rejects_path_traversal_name(self):
+        """CR-P1：archive 不校验变更名时，'../x' 会把 changes/ 之外的目录 move 进归档。"""
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        self.change("fix-1", "## MODIFIED Requirements\n\n" + req("X"), reqnames="X")
+        outside = self.d / "outside"
+        shutil.copytree(self.T / "changes/fix-1", outside)
+        c, o = run(self.d, "archive", "../outside")
+        self.assertNotEqual(c, 0)
+        self.assertIn("变更名非法", o)
+        self.assertTrue(outside.exists(), "changes/ 之外的目录不应被移动")
+        self.assertFalse(any((self.T / "changes/archive").iterdir()), "归档目录应仍为空（init 会创建它）")
+        # 合法名字不受影响
+        c, o = run(self.d, "archive", "fix-1")
+        self.assertEqual(c, 0)
+
+    def test_sync_log_reports_skip_per_block(self):
+        """CR-P2：已合并过的需求块应显示 skip，不能因为前一块真的改了就跟着显示 ok。"""
+        main = ("# a\n\n## Purpose\np\n\n## Requirements\n\n"
+                + req("X").replace(f"系统应当X。", "旧内容。") + req("Y"))
+        w(self.T / "specs/a/spec.md", main)
+        self.change("fix-1", "## MODIFIED Requirements\n\n" + req("X") + req("Y"), reqnames="X, Y")
+        c, o = run(self.d, "sync", "fix-1")
+        self.assertEqual(c, 0)
+        self.assertRegex(o, r"\[ok\]\s+MODIFIED a / X")
+        self.assertRegex(o, r"\[skip\]\s+MODIFIED a / Y")
+
     def test_prompts_purpose_and_empty_capability(self):
         self.change("add-n", "## ADDED Requirements\n\n" + req("N"), cap="newcap", reqnames="N")
         c, o = run(self.d, "archive", "add-n")
