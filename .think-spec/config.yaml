@@ -1,0 +1,36 @@
+# think-spec 配置（由 SKILL.md 工作流读取；CLI 只读取 project 段用于导出）
+version: 1
+
+# ---- 项目绑定（think-spec-init 时写入；skill 发现缺项会提示补全）----
+project:
+  name: Think-Skill
+  tpad_project_id: 4
+  tpad_states: {confirmed: ready, in_progress: in_progress, done: done}   # 从 tpad_get_project 的 bindings[].states 确认
+  tpad_user_id: 1          # 密钥所属用户（建工作项时设为负责人/验证人）
+  docshare_project_id: 8
+  docshare_categories:   # doc-share 分类 ID。分类是用户级、跨项目共享的，init 时同名复用、缺失才建
+    spec: 10              #   主规格
+    change: 11            #   变更记录
+    bug: 12               #   Bug 修复
+    steering: 13          #   项目约定
+
+# ---- 变更 ↔ 外部对象映射（skill 自动维护，勿手改）----
+links:
+  changes: {change-check-failure-style: {work_item: 5, doc: 86}, fix-multi-project-findings: {doc: 96, work_item: 8}, fix-placeholder-tasks: {doc: 97, work_item: 9}}   # 例: add-email-login: {work_item: 351, doc: 8801}
+  specs: {spec-validation: {doc: 87}, change-query: {doc: 89}, config-parsing: {doc: 90}, spec-archive: {doc: 91}, spec-export: {doc: 92}, spec-scaffold: {doc: 93}, spec-sync: {doc: 94}}   # 例: auth: {doc: 8700}
+  steering: {product: {doc: 76}, tech: {doc: 77}, structure: {doc: 78}}   # product / tech / structure
+
+# ---- 流程开关 ----
+# 每个阶段（需求/设计/任务）结束是否必须等用户确认后才进入下一阶段
+confirm_between_phases: true
+
+# 是否要求每个任务都引用至少一条需求
+# CLI 的 validate 对无引用任务给警告；设为 false 时 AI 可忽略该警告
+require_task_refs: true
+
+# 归档前是否要求所有任务完成
+# CLI 的 archive 在任务未完成时始终拒绝，需显式加 --force；设为 false 时 AI 可直接带 --force 归档
+require_all_tasks_done: true
+
+# think-tpad 中 requirement 的描述只读镜像：改需求必须走 think-spec-proposal，不在界面上直接编辑
+tpad_requirement_readonly: true
