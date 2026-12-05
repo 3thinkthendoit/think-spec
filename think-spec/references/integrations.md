@@ -59,6 +59,7 @@ links:
 - 写回链接一律用 `spec_cli.py link <links 路径> <ID> [--field doc|work_item]`（默认 `doc`；建完工作项用 `--field work_item`），不要手改 `config.yaml`。它会校验名称与目标存在、ID 为正整数，并保持原换行符与注释。
 - 补推流程：`spec_cli.py pending --json` → 对每项调 `docshare_create_doc`（参数已含 `project_id` / `category_id` / `title` / `content`）→ `spec_cli.py link <links 路径> <文档 ID>` 写回。JSON 里 `category_id` 为空说明分类未绑定，先补 `project.docshare_categories`。
 - 已有 ID 的对象改用 `docshare_update_doc`，内容同样从 `export` / `export-spec` 取。
+- 变更记录不内嵌合并后的主规格全文，只在「涉及的主规格」下列出 capability 与 `links.specs.<capability>.doc` 的文档 ID：主规格已有独立文档，内嵌会让多 capability 的变更记录成倍膨胀，且随主规格更新而过期。需要自包含文档时用 `export <name> --with-specs`。
 
 ### requirement / bug 描述的生成（只读镜像）
 
@@ -135,7 +136,7 @@ doc-share
 |---|---|---|---|---|
 | 项目约定 ×3 | `约定: 产品` / `技术` / `结构` | steering | `steering/*.md` 原文 | init；archive 时若 steering 有改动则 update |
 | 主规格 | `规格: <capability>` | spec | `export-spec <capability>` | 每次 archive 后对涉及的 capability update |
-| 变更记录 | `变更: <name>（YYYY-MM-DD）` | change / bug | `export <name>`（归档后，含合并后主规格） | archive |
+| 变更记录 | `变更: <name>（YYYY-MM-DD）` | change / bug | `export <name>`（归档后；只列涉及的主规格与文档 ID，不内嵌全文） | archive |
 
 ### 推送规则
 

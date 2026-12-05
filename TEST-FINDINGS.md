@@ -47,12 +47,13 @@
 | T-26 | 中 | 2 号项目的状态键与 4 号一致（`proposed/ready/in_progress/ready_for_test/testing/done`），但没配 `tpad_states` 时，proposal 阶段"按关键词 评审/确认/已计划"匹配会全部落空（状态标签是"待开发"） | 回退关键词里没有"待开发/待办" | 已修（文档） |
 | T-27 | 低 | 创建工作项后 `data.descriptionFormat` 默认为 `text`，skill 里写的 markdown 描述（含代码块）会按纯文本展示 | `tpad_create_work_item` 未传 `descriptionFormat` | 已修（文档） |
 | T-28 | 低 | doc-share 创建文档返回里 `creator_region: "Reserved"`，不影响使用 | 本机 IP | 无问题 |
+| T-29 | 中 | 归档后 `pending` / `export` 的变更记录内嵌「合并后的主规格」全文；变更涉及多个 capability 时成倍膨胀（think-tpad `fix-workspace-watch-dedup` 两篇主规格约 690 行），且主规格文档后续更新后变更记录里的副本过期 | `render_change` 归档分支按 capability 追加主规格全文，而主规格本有独立文档（`export-spec`） | 已修：默认只在「涉及的主规格」下列 capability 与文档 ID；`export --with-specs` 保留内嵌全文 |
 
-## 处置汇总（共 28 条）
+## 处置汇总（共 29 条）
 
 | 状态 | 条目 |
 |---|---|
-| 已修 | T-03 T-05 T-06 T-07 T-08 T-09 T-10 T-13 T-14 T-15 T-16 T-18 T-19 T-20 T-21 T-23 T-24 |
+| 已修 | T-03 T-05 T-06 T-07 T-08 T-09 T-10 T-13 T-14 T-15 T-16 T-18 T-19 T-20 T-21 T-23 T-24 T-29 |
 | 已修（仅文档） | T-01 T-25 T-26 T-27 |
 | 不修（有理由） | T-04 T-11 T-12 T-17 |
 | 无问题 | T-22 T-28 |

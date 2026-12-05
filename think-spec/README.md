@@ -252,7 +252,7 @@ python -X utf8 <skill_dir>/scripts/spec_cli.py <cmd>
 | `sync <change> [--force]` | 把增量合并进主规格 |
 | `archive <change> [--force]` | 合并并归档；任务未完成需 `--force` |
 | `check [capability]` | 检查主规格自身格式 |
-| `export <change>` | 导出变更记录（供推送知识库） |
+| `export <change> [--with-specs]` | 导出变更记录（供推送知识库）；归档后只列涉及的主规格与文档 ID，`--with-specs` 才内嵌主规格全文 |
 | `export-spec <capability>` | 导出主规格（供推送知识库） |
 | `pending [--json]` | 列出应推送但缺少文档 ID 的对象 |
 | `link <links路径> <doc> [--field doc\|work_item]` | 把外部对象 ID 写回 `config.yaml`，保持注释与换行 |

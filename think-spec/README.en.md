@@ -252,7 +252,7 @@ python -X utf8 <skill_dir>/scripts/spec_cli.py <cmd>
 | `sync <change> [--force]` | Merge deltas into the main specs |
 | `archive <change> [--force]` | Merge and archive; incomplete tasks require `--force` |
 | `check [capability]` | Check the main spec's own format |
-| `export <change>` | Export the change record (for publishing to the KB) |
+| `export <change> [--with-specs]` | Export the change record (for publishing to the KB); after archive it only lists the affected main specs and their doc IDs — pass `--with-specs` to embed the full main specs |
 | `export-spec <capability>` | Export a main spec (for publishing to the KB) |
 | `pending [--json]` | List objects that should be published but lack a doc ID |
 | `link <links-path> <doc> [--field doc\|work_item]` | Write an external object ID back to `config.yaml`, preserving comments and line endings |

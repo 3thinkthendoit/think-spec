@@ -205,6 +205,28 @@ class TestPendingAndLink(Base):
         self.assertIn("work_item: 6", cfg)
         self.assertIn("doc: 55", cfg)
 
+    def test_archived_record_lists_specs_instead_of_embedding(self):
+        """归档后的变更记录不内嵌主规格全文（主规格有独立文档），只列 capability 与文档 ID。"""
+        self.bind()
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        run(self.d, "link", "specs.a", "170")
+        self.change("change-2cap", "## ADDED Requirements\n\n" + req("Q"), reqnames="Q, R")
+        w(self.T / "changes/change-2cap/specs/b/spec.md", "## ADDED Requirements\n\n" + req("R"))
+        c, o = run(self.d, "export", "change-2cap", only_stdout=True)
+        self.assertEqual(c, 0)
+        self.assertNotIn("涉及的主规格", o)  # 进行中的变更没有可指向的主规格文档
+        c, _ = run(self.d, "archive", "change-2cap")
+        self.assertEqual(c, 0)
+        c, o = run(self.d, "pending", "--json", only_stdout=True)
+        rec = next(x for x in json.loads(o) if x["link"] == "changes.change-2cap")
+        self.assertNotIn("## Purpose", rec["content"])
+        self.assertIn("## 涉及的主规格", rec["content"])
+        self.assertIn("- a（文档 ID 170）", rec["content"])
+        self.assertIn("- b\n", rec["content"])  # 未写回文档 ID 的只列名字
+        c, o = run(self.d, "export", "change-2cap", "--with-specs", only_stdout=True)
+        self.assertIn("## 合并后的主规格: a", o)
+        self.assertIn("## 合并后的主规格: b", o)
+
     def test_unbound_project(self):
         w(self.T / "specs/a/spec.md", spec("a", ["X"]))
         c, o = run(self.d, "pending")

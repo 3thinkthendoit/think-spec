@@ -603,8 +603,13 @@ def find_change(root, name):
     sys.exit(f"变更不存在（进行中或归档中都没有）: {name}")
 
 
-def render_change(root, name):
-    """变更文档（提案/设计/任务/增量，归档后再附合并后的主规格）。返回 (文本, 归档日期或 None)。"""
+def render_change(root, name, with_specs=False):
+    """变更文档（提案/设计/任务/增量）。返回 (文本, 归档日期或 None)。
+
+    归档后只列出涉及的主规格及其知识库文档 ID，不内嵌全文：主规格有独立文档
+    （export-spec），内嵌会让多 capability 的变更记录成倍膨胀，且随主规格更新而过期。
+    with_specs=True 时内嵌合并后的主规格全文（自包含导出用）。
+    """
     cdir, archived = find_change(root, name)
     cfg = load_config(root).get("project", {})
     out = [f"# 变更: {name}", ""]
@@ -634,19 +639,32 @@ def render_change(root, name):
         out.append("")
         out.append(clean_md(read(df)))
         out.append("")
-    if archived:
-        for cap in sorted({df.parent.name for df in delta_files(cdir)}):
+    caps = sorted({df.parent.name for df in delta_files(cdir)})
+    if not archived or not caps:
+        return "\n".join(out).rstrip() + "\n", archived
+    if with_specs:
+        for cap in caps:
             main = read(root / "specs" / cap / "spec.md")
             if main.strip():
                 out.append(f"## 合并后的主规格: {cap}")
                 out.append("")
                 out.append(clean_md(main))
                 out.append("")
+    else:
+        links = load_config(root).get("links", {})
+        out.append("## 涉及的主规格")
+        out.append("")
+        out.append("合并后的完整主规格见知识库中对应文档：")
+        out.append("")
+        for cap in caps:
+            doc = doc_id_of(links, "specs", cap)
+            out.append(f"- {cap}（文档 ID {doc}）" if doc is not None else f"- {cap}")
+        out.append("")
     return "\n".join(out).rstrip() + "\n", archived
 
 
 def cmd_export_change(args):
-    print(render_change(require_root(), args.change)[0], end="")
+    print(render_change(require_root(), args.change, args.with_specs)[0], end="")
 
 
 def render_spec(root, capability):
@@ -676,6 +694,12 @@ def has_doc(links, section, key):
     """links.<section>.<key> 下是否已有文档 ID（只有 work_item 没有 doc 不算）。"""
     entry = (links.get(section) or {}).get(key)
     return isinstance(entry, dict) and bool(str(entry.get("doc", "")).strip())
+
+
+def doc_id_of(links, section, key):
+    """links.<section>.<key>.doc 的正整数 ID，没有则 None。"""
+    entry = (links.get(section) or {}).get(key)
+    return _int(entry.get("doc")) if isinstance(entry, dict) else None
 
 
 def docshare_bound(root):
@@ -871,7 +895,8 @@ def main():
     p = sub.add_parser("sync"); p.add_argument("change"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("archive"); p.add_argument("change"); p.add_argument("--force", action="store_true"); p.set_defaults(fn=cmd_archive)
     p = sub.add_parser("check"); p.add_argument("capability", nargs="?"); p.set_defaults(fn=cmd_check)
-    p = sub.add_parser("export"); p.add_argument("change"); p.set_defaults(fn=cmd_export_change)
+    p = sub.add_parser("export"); p.add_argument("change"); p.add_argument("--with-specs", action="store_true")
+    p.set_defaults(fn=cmd_export_change)
     p = sub.add_parser("export-spec"); p.add_argument("capability"); p.set_defaults(fn=cmd_export_spec)
     p = sub.add_parser("pending"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_pending)
     p = sub.add_parser("link"); p.add_argument("path"); p.add_argument("doc", type=int); p.add_argument("--field", default="doc", choices=("doc", "work_item")); p.set_defaults(fn=cmd_link)
