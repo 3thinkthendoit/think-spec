@@ -6,7 +6,7 @@ project:
   name:                  # 项目名，与 think-tpad 项目名一致
   tpad_project_id:       # think-tpad 项目 ID。缺 → 提示"请先在 think-tpad 创建项目，再把 ID 绑定到这里"
   tpad_states: {}        # 语义键 → 项目实际状态名，init 时从 tpad_get_project 的 bindings[].states 确认。例: {confirmed: ready, in_progress: in_progress, done: done}
-  tpad_user_id:          # 密钥所属用户在 think-tpad 的用户 ID（可选）。有则建工作项时直接设负责人/验证人
+  tpad_user_id:          # 密钥所属用户在 think-tpad 的用户 ID（可选，init 时由 tpad_whoami 自动取）。有则建工作项时直接设负责人/验证人
   docshare_project_id:   # doc-share 项目（知识库）ID。缺 → 提示"项目尚无知识库，是否现在创建"
   docshare_categories:   # doc-share 分类 ID。分类是用户级、跨项目共享的，init 时同名复用、缺失才建
     spec:                #   主规格
