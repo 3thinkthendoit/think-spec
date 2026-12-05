@@ -14,7 +14,7 @@ links:
   steering: {product: {doc: 8600}}                          # steering 文件 ↔ 约定文档
 ```
 
-**铁律**：任何 create 之前先查 `links`；有 ID 就 update，没有才 create，并把 ID 写回 `links`。所有写操作结果都要落到 `config.yaml`，否则下次会重复创建。
+**铁律**：任何 create 之前先查 `links`；有 ID 就 update，没有才 create，并把 ID 写回 `links`。所有写操作结果都要落到 `config.yaml`，否则下次会重复创建。反过来，`links` 里没有也不等于远端没有：创建成功但 `links` 没来得及写回（调用被取消、会话中断）时会留下孤儿对象，所以 create 之前还要按名字在远端查一次（工作项见下文「工作项查重与幂等」）。
 
 ## 1. think-tpad（tpad MCP）
 
@@ -98,6 +98,18 @@ links:
 ### 镜像漂移检测
 
 proposal 阶段 1 开头，若 `links.changes.<name>.work_item` 已存在：`tpad_get_work_item` 对比描述末尾是否有 `think-spec 镜像` 标记。没有 → 说明有人在界面上改过，停下来把差异给用户。
+
+### 工作项查重与幂等
+
+`tpad_create_work_item` 的 `idempotencyKey` 缺省是"每次调用自动生成"，重试时后端会当成一个新请求——只靠缺省值防不了重复创建。后端的幂等记录按（操作者, 项目, 键）保存 24 小时：同键同内容返回上次的结果，同键不同内容报 `409 IDEMPOTENCY_CONFLICT`。所以每次新建工作项前按顺序做：
+
+1. `links.changes.<change>.work_item` 有值 → 直接用，不创建。
+2. `tpad_list_work_items`，`q` 传变更名。镜像的标题以 `<change>` 开头、描述的【规格路径】也含变更名，两者都能命中。对命中项看两个条件：标题以 `<change>` 开头，且描述末尾有 `think-spec 镜像` 标记。都满足 → 复用这条，`spec_cli.py link changes.<change> <ID> --field work_item` 补写 `links`。
+3. 只是变更名相同、但没有镜像标记的，是人或别的工具建的工作项：列给用户确认用哪条，不要直接接管。
+4. 命中多条镜像 → 保留 ID 最小的一条，其余告知用户在界面删除；MCP 没有删除工具。
+5. 以上都没有 → 创建，并把 `idempotencyKey` 写成固定值 `think-spec-<change>-work-item`，让同一步内的原样重试被后端幂等拦住。
+6. 创建调用被取消 / 超时 / 报错、结果未知时，不要立刻重发：回到第 2 步确认服务端确实没建成再重试。
+7. 返回 `IDEMPOTENCY_CONFLICT`（24 小时内同键但描述变了，例如镜像被删后重建）：先做第 2 步，确实没有镜像就不带 `idempotencyKey` 重发一次，并在 proposal 的"外部同步"小节记一笔。
 
 ## 2. doc-share（docshare MCP）
 

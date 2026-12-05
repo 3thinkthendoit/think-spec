@@ -35,7 +35,13 @@ description: 为一个新功能 / 需求调整 / 功能删除 / bug 修复走"�
 
 ### 用户确认需求后：镜像到 think-tpad
 
-按 `integrations.md` 第 1 节生成描述（摘要 / 验收标准 / 场景 / 涉及能力 / 规格路径 / 镜像标记）：
+按 `integrations.md` 第 1 节生成描述（摘要 / 验收标准 / 场景 / 涉及能力 / 规格路径 / 镜像标记）。
+
+**先查重，再创建**——下表里每一处"新建"（含 `change-*` / `remove-*` 的"找不到则新建"）都先走这三步，细则见 integrations.md「工作项查重与幂等」：
+
+1. `links.changes.<change>.work_item` 已有 → 复用，不创建。
+2. 否则 `tpad_list_work_items`，`q` 传变更名。命中项里标题以 `<change>` 开头、描述末尾带 `think-spec 镜像` 标记的，是上次已建成但没写回 `links` 的镜像 → 用 `spec_cli.py link` 补写后复用，不创建。命中多条 → 保留 ID 最小的，其余列给用户在界面删除（MCP 没有删除工具）。
+3. 确认没有才 `tpad_create_work_item`，`idempotencyKey` 固定传 `think-spec-<change>-work-item`。
 
 | 前缀 | 动作 |
 |---|---|
@@ -46,7 +52,7 @@ description: 为一个新功能 / 需求调整 / 功能删除 / bug 修复走"�
 
 所有情形都用 `python -X utf8 $TS/scripts/spec_cli.py link changes.<change> <工作项ID> --field work_item` 写入工作项 ID，不手改 `config.yaml`。建 requirement / bug 时 body 带 `descriptionFormat: "markdown"`。
 建工作项时若 `project.tpad_user_id` 存在，`assigneeId` 与 `verifierId` 都设为它（后续 `ready → in_progress`、`in_progress → ready_for_test` 要求操作者 = 负责人 / 验证人）。然后 `tpad_get_work_item` 读 `transitions[]`，目标状态取 `project.tpad_states.confirmed`（没配置才按 integrations.md「状态流转规则」的关键词表匹配：评审 / 确认 / 已计划 / 待开发），确认在 `allowed` 里再流转；当前为挂起 / 取消 / 关闭状态则不流转并告知用户。
-MCP 调用失败不阻塞：记录到 proposal 末尾"外部同步"小节，继续阶段 2。
+MCP 调用失败不阻塞：记录到 proposal 末尾"外部同步"小节，继续阶段 2。创建调用被取消 / 超时 / 报错、结果未知时是例外：**不要立刻重发**，先回到上面第 2 步查重，确认服务端没建成再重试；返回 `IDEMPOTENCY_CONFLICT` 同样先查重，确实没有镜像才不带 `idempotencyKey` 重发一次。
 
 ## 阶段 2：设计（仅在用户确认需求后）
 
