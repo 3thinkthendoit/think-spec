@@ -12,9 +12,13 @@
   python spec_cli.py check <capability>    检查主规格格式（场景完整性等）
   python spec_cli.py export <change>       导出变更为一篇 Markdown（进行中或已归档），用于推送知识库
   python spec_cli.py export-spec <cap>     导出主规格为一篇 Markdown，用于推送知识库
+  python spec_cli.py pending [--json]       列出待补推/待刷新的知识库文档
+  python spec_cli.py link <path> <id>       写回外部对象 ID（--field doc|work_item|version）
+  python spec_cli.py plan <change>          生成外部操作参数（幂等键/查重词/镜像描述骨架）；--mark 登记未完成标记（仅发起 create 前）
 """
 import argparse
 import datetime
+import hashlib
 import json
 import re
 import shutil
@@ -134,6 +138,53 @@ def delta_files(cdir):
     return sorted((cdir / "specs").glob("*/spec.md"))
 
 
+# ---------------------------------------------------------------- 基线（并发覆盖保护）
+BASIS_NAME = ".basis.json"
+
+
+def block_hash(text):
+    """需求块内容哈希（短截断即可，只做本地比对）。"""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _spec_hashes(text):
+    return {n: block_hash(b) for n, b in
+            ((n, existing_block(text, n)) for n in find_blocks(text)) if b is not None}
+
+
+def read_basis(cdir):
+    """变更创建时主规格各需求块的哈希基线；没有返回 None（老变更）。"""
+    p = cdir / BASIS_NAME
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(read(p) or "{}")
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
+
+
+def write_basis(cdir, root):
+    """把当前主规格全部需求块的哈希记为该变更的基线。"""
+    data = {}
+    specs = root / "specs"
+    for d in sorted(specs.iterdir()) if specs.exists() else []:
+        if d.is_dir():
+            hs = _spec_hashes(read(d / "spec.md"))
+            if hs:
+                data[d.name] = hs
+    write(cdir / BASIS_NAME, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+
+def update_basis(cdir, caps_texts):
+    """sync 成功后把已合并 capability 的基线刷新为合并后的内容，重复 sync 不误报基线偏离。"""
+    basis = read_basis(cdir)
+    if basis is None:
+        return
+    basis.update(caps_texts)
+    write(cdir / BASIS_NAME, json.dumps(basis, ensure_ascii=False, indent=1) + "\n")
+
+
 # ---------------------------------------------------------------- 校验
 def validate(cdir, root):
     errors, warns = [], []
@@ -147,6 +198,7 @@ def validate(cdir, root):
     if not deltas:
         errors.append("缺少 specs/<capability>/spec.md 增量文件")
     all_delta_reqs = {}
+    basis = read_basis(cdir)
     others = {}  # 其他进行中的变更 → 它们触碰的 (capability, 需求名)
     changes_dir = root / "changes"
     for od in sorted(changes_dir.iterdir()) if changes_dir.exists() else []:
@@ -183,6 +235,19 @@ def validate(cdir, root):
                     if key in other_keys:
                         warns.append(f"{cap}/{name}: 进行中的变更 '{other}' 也在修改它，"
                                      "后归档的会整块覆盖先归档的，请先协调或串行归档")
+                # 基线偏离（T-09 真正的并发保护）：创建变更后主规格里这条需求被改过
+                # （通常是别的变更已归档），再合并会静默覆盖那些改动。
+                # 没有基线文件（老变更）或基线为空 / 缺这条（创建时项目还没有这条需求）都不保护，
+                # 保护从第一次 sync（它会补写基线）开始
+                base = (basis or {}).get(cap, {}).get(name) if basis else None
+                cur = existing_block(main_text, name)
+                if base and cur is not None and block_hash(cur) != base:
+                    if sec == "REMOVED":
+                        errors.append(f"{cap}/{name}: 创建变更后主规格内容已变化（基线偏离），"
+                                       "REMOVED 会连带丢掉这些改动；请对照最新主规格确认，或加 --force")
+                    elif cur.rstrip() != block.rstrip():
+                        errors.append(f"{cap}/{name}: 创建变更后主规格内容已变化（基线偏离），"
+                                     "直接合并会覆盖这些改动；请对照最新主规格更新增量，或确认后加 --force")
                 if sec == "REMOVED":
                     for field in ("Reason", "Migration"):
                         if f"**{field}**" not in block:
@@ -266,8 +331,11 @@ def sync(cdir, root, force=False):
         for e in errors:
             print(f"  [x] {e}")
         sys.exit("校验失败，未合并。修复后重试或加 --force。")
+    # 老变更没有基线文件：以当前主规格为基线（保护从此刻开始），合并后再刷新
+    if read_basis(cdir) is None:
+        write_basis(cdir, root)
     # 先全部在内存中合并，任何一处失败都不写盘，避免部分合并
-    pending, log, noscen, notes = [], [], [], []
+    pending, log, noscen, notes, basis_upd = [], [], [], [], {}
     for df in delta_files(cdir):
         cap = df.parent.name
         main = root / "specs" / cap / "spec.md"
@@ -285,6 +353,7 @@ def sync(cdir, root, force=False):
                     noscen.append(f"{cap}/{name}")
         if text != before:
             pending.append((main, text))
+            basis_upd[cap] = _spec_hashes(text)
             if not find_blocks(text):
                 notes.append(f"{cap} 已没有任何需求；若整个能力已下线，请删除 specs/{cap}/")
             m = re.search(r"^## Purpose[ \t]*\r?\n(.*?)(?=^## |\Z)", text, re.M | re.S)
@@ -305,6 +374,7 @@ def sync(cdir, root, force=False):
         return
     for main, text in pending:
         write(main, text)
+    update_basis(cdir, basis_upd)
     print("已同步到主规格。")
     for n in notes:
         print(f"  ! {n}")
@@ -351,6 +421,8 @@ def cmd_new(args):
     for f in ("proposal.md", "design.md", "tasks.md"):
         text = read(tpl / f).replace("{{change}}", args.change)
         write(cdir / f, text)
+    # 记录创建时主规格的基线哈希：归档前若同一条需求被其他变更改过，validate/sync 会拦住
+    write_basis(cdir, root)
     print(f"已创建 {cdir}")
     print("按 需求 → 设计 → 任务 的顺序填写，每一步和用户确认后再进入下一步。")
 
@@ -398,6 +470,17 @@ def cmd_status(args):
             print(f"待补推知识库（{len(items)} 篇）:")
             for p, t, c, _ in items:
                 print(f"  ! [{c}] {t}  → links.{p}")
+        stale = stale_docs(root)
+        if stale:
+            print(f"待刷新知识库（{len(stale)} 篇，已有文档但本地内容已变）:")
+            for p, t, c, did, _ in stale:
+                print(f"  ! [{c}] {t}  文档 {did}  → links.{p}")
+    ops = read_pending_ops(root)
+    if ops:
+        print(f"未完成的外部操作（{len(ops)} 项，先查重复用再创建，完成后用 link 写回）:")
+        for o in ops:
+            key = f"（idempotency_key={o['idempotency_key']}）" if o.get("idempotency_key") else ""
+            print(f"  ! {o.get('action')}  {o.get('path')}  {key}")
 
 
 def cmd_validate(args):
@@ -706,6 +789,29 @@ def docshare_bound(root):
     return bool(str(load_config(root).get("project", {}).get("docshare_project_id", "")).strip())
 
 
+def _doc_meta(root, section, key):
+    """(标题, 分类键, 正文) —— 与推送规则同一套判定；不该推送的对象返回 None。"""
+    if section == "steering":
+        text = read(root / "steering" / f"{key}.md")
+        if not has_content(text):
+            return None
+        title = f"约定: {STEERING_LABEL.get(key, key)}"
+        return title, "steering", f"# {title}\n\n{clean_md(text)}"
+    if section == "specs":
+        path = root / "specs" / key / "spec.md"
+        if not path.exists() or not find_blocks(read(path)):
+            return None
+        return f"规格: {key}", "spec", render_spec(root, key)
+    if not ((root / "changes" / key).is_dir() or archived_change_exists(root, key)):
+        return None
+    _, archived = find_change(root, key)
+    if not archived:
+        return None  # 进行中的变更不推
+    text, _ = render_change(root, key)
+    cat = "bug" if key.startswith("fix-") else "change"
+    return f"变更: {key}（{archived}）", cat, text
+
+
 def pending_docs(root):
     """知识库里应有、但 links 里还没有文档 ID 的对象。
     返回 [(links 路径, 标题, 分类键, 正文)]；变更记录只算已归档的（进行中的不推）。"""
@@ -713,25 +819,45 @@ def pending_docs(root):
     out = []
     sdir = root / "steering"
     for f in sorted(sdir.glob("*.md")) if sdir.exists() else []:
-        text = read(f)
-        if not has_content(text) or has_doc(links, "steering", f.stem):
+        if has_doc(links, "steering", f.stem):
             continue
-        title = f"约定: {STEERING_LABEL.get(f.stem, f.stem)}"
-        out.append((f"steering.{f.stem}", title, "steering", f"# {title}\n\n{clean_md(text)}"))
+        meta = _doc_meta(root, "steering", f.stem)
+        if meta:
+            out.append((f"steering.{f.stem}", *meta))
     specs = root / "specs"
     for d in sorted(specs.iterdir()) if specs.exists() else []:
-        if d.is_dir() and (d / "spec.md").exists() and find_blocks(read(d / "spec.md")) \
-                and not has_doc(links, "specs", d.name):
-            out.append((f"specs.{d.name}", f"规格: {d.name}", "spec", render_spec(root, d.name)))
+        if not (d.is_dir() and not has_doc(links, "specs", d.name)):
+            continue
+        meta = _doc_meta(root, "specs", d.name)
+        if meta:
+            out.append((f"specs.{d.name}", *meta))
     adir = root / "changes" / "archive"
     for d in sorted(adir.iterdir()) if adir.exists() else []:
         m = re.fullmatch(r"\d{4}-\d{2}-\d{2}-(.+)", d.name)
         if not (d.is_dir() and m) or has_doc(links, "changes", m.group(1)):
             continue
-        name = m.group(1)
-        text, archived = render_change(root, name)
-        cat = "bug" if name.startswith("fix-") else "change"
-        out.append((f"changes.{name}", f"变更: {name}（{archived}）", cat, text))
+        meta = _doc_meta(root, "changes", m.group(1))
+        if meta:
+            out.append((f"changes.{m.group(1)}", *meta))
+    return out
+
+
+def stale_docs(root):
+    """links 里已有文档 ID、但记录的内容哈希（doc_hash）与当前导出内容不一致 → 待刷新。
+    老链接没记过 doc_hash 的无法判定，跳过。返回 [(links 路径, 标题, 分类键, 文档 ID, 正文)]。"""
+    links = load_config(root).get("links", {})
+    out = []
+    for section in ("steering", "specs", "changes"):
+        for key, entry in sorted((links.get(section) or {}).items()):
+            if not isinstance(entry, dict):
+                continue
+            did = _int(entry.get("doc"))
+            stored = str(entry.get("doc_hash", "")).strip()
+            if did is None or not stored:
+                continue
+            meta = _doc_meta(root, section, key)
+            if meta and block_hash(meta[2]) != stored:
+                out.append((f"{section}.{key}", meta[0], meta[1], did, meta[2]))
     return out
 
 
@@ -755,26 +881,249 @@ def cmd_pending(args):
             print("未绑定知识库（project.docshare_project_id 为空），无需补推。")
         return
     items = pending_docs(root)
+    stale = stale_docs(root)
     if args.json:
         cats = proj.get("docshare_categories", {})
-        for c in sorted({c for _, _, c, _ in items if _int(cats.get(c)) is None}):
+        # create 与 update 两类都可能缺分类，告警要覆盖两者
+        missing = sorted({t[2] for t in items + stale if _int(cats.get(t[2])) is None})
+        for c in missing:
             print(f"project.docshare_categories.{c} 未绑定，该类文档将不带分类", file=sys.stderr)
-        print(json.dumps([{
-            "link": p, "title": t, "category": c,
-            "project_id": _int(proj.get("docshare_project_id")), "category_id": _int(cats.get(c)),
-            "content": body,
-        } for p, t, c, body in items], ensure_ascii=False, indent=2))
+        j = [{"link": p, "title": t, "category": c,
+              "project_id": _int(proj.get("docshare_project_id")), "category_id": _int(cats.get(c)),
+              "doc_id": None, "mode": "create", "content": body}
+             for p, t, c, body in items]
+        j += [{"link": p, "title": t, "category": c,
+               "project_id": _int(proj.get("docshare_project_id")), "category_id": _int(cats.get(c)),
+               "doc_id": did, "mode": "update", "content": body}
+              for p, t, c, did, body in stale]
+        print(json.dumps(j, ensure_ascii=False, indent=2))
+        if stale:
+            print("mode=update 的文档推送成功后，也要执行 link <link> <doc_id>（ID 不变）刷新 doc_hash，"
+                  "否则会一直显示待刷新", file=sys.stderr)
         return
-    if not items:
-        print("知识库已同步：没有待补推的文档。")
+    if not items and not stale:
+        print("知识库已同步：没有待补推或待刷新的文档。")
         return
-    print(f"待补推知识库（{len(items)} 篇）:")
-    for p, t, c, _ in items:
-        print(f"  ! [{c}] {t}  → links.{p}")
+    if items:
+        print(f"待补推知识库（{len(items)} 篇，mode=create）:")
+        for p, t, c, _ in items:
+            print(f"  ! [{c}] {t}  → links.{p}")
+    if stale:
+        print(f"待刷新知识库（{len(stale)} 篇，已有文档但本地内容已变，mode=update）:")
+        for p, t, c, did, _ in stale:
+            print(f"  ! [{c}] {t}  文档 {did}  → links.{p}")
 
 def _dump_inline(d):
     return "{" + ", ".join(
         f"{k}: {_dump_inline(v) if isinstance(v, dict) else v}" for k, v in d.items()) + "}"
+
+
+# ---------------------------------------------------------------- 外部操作计划 / 未完成标记
+MIRROR_MARKER = "<!-- think-spec 镜像，修改请走 think-spec-proposal -->"
+PENDING_OPS_NAME = ".pending_ops.json"
+
+
+def pending_ops_path(root):
+    return root / PENDING_OPS_NAME
+
+
+def read_pending_ops(root):
+    p = pending_ops_path(root)
+    if not p.exists():
+        return []
+    try:
+        data = json.loads(read(p) or "[]")
+        return data if isinstance(data, list) else []
+    except ValueError:
+        return []
+
+
+def write_pending_ops(root, ops):
+    p = pending_ops_path(root)
+    if ops:
+        write(p, json.dumps(ops, ensure_ascii=False, indent=1) + "\n")
+    elif p.exists():
+        p.unlink()
+
+
+def _ops_key(path, action):
+    return f"{path}|{action}"
+
+
+def mark_pending_op(root, path, action, **detail):
+    """plan 在发起 create 类外部操作前登记：会话中断后 status 能据此提示查重补收尾。"""
+    ops = read_pending_ops(root)
+    key = _ops_key(path, action)
+    ops = [o for o in ops if _ops_key(o.get("path", ""), o.get("action", "")) != key]
+    ops.append({"path": path, "action": action, **detail})
+    write_pending_ops(root, ops)
+
+
+def clear_pending_op(root, path, field):
+    """link 写回成功后清除对应标记：doc 清 create_doc，work_item/version 清 create_work_item。"""
+    actions = ("create_doc",) if field == "doc" else ("create_work_item",)
+    ops = [o for o in read_pending_ops(root)
+           if not (o.get("path") == path and o.get("action") in actions)]
+    write_pending_ops(root, ops)
+
+
+def _acceptance_lines(text):
+    """proposal 里的验收标准勾选项（保留勾选状态）。"""
+    return [f"- [{'x' if m.group(1).lower() == 'x' else ' '}] {m.group(2)}"
+            for m in re.finditer(r"^-\s*\[([ xX])\]\s*(.+?)\s*$", text, re.M)]
+
+
+def _scenario_titles(cdir):
+    return [m.group(1) for f in delta_files(cdir)
+            for m in re.finditer(r"^#### Scenario:\s*(.+?)\s*$", read(f), re.M)]
+
+
+def _work_item_type(change):
+    return "bug" if change.startswith("fix-") else "requirement"
+
+
+def render_mirror_description(root, change):
+    """think-tpad 工作项的只读镜像描述骨架。摘要/现象由 AI 补写后原样传给 MCP；
+    其余小节机械生成，保证镜像标记与结构每次一致（漂移检测依赖它）。"""
+    cdir, _ = find_change(root, change)
+    caps = sorted({f.parent.name for f in delta_files(cdir)})
+    scen = _scenario_titles(cdir)
+    acc = _acceptance_lines(read(cdir / "proposal.md"))
+    out = []
+    if _work_item_type(change) == "bug":
+        out.append("【现象】(AI 补 1-2 句：用户报告的问题)")
+        out.append("【期望行为】" + ("；".join(scen) if scen else "(AI 补：增量中 MODIFIED/ADDED 场景的期望)"))
+    else:
+        out.append("【摘要】(AI 补 1-2 句：proposal 的为什么 + 目标)")
+        out.append("【验收标准】")
+        out.extend(acc if acc else ["(AI 从 proposal 验收标准逐条搬入，保留勾选状态)"])
+        out.append("【场景】" + ("；".join(scen) if scen else "(无)"))
+    out.append("【涉及能力】" + ("、".join(caps) if caps else "(无)"))
+    out.append(f"【规格路径】.think-spec/changes/{change}/")
+    out.append(MIRROR_MARKER)
+    return "\n".join(out)
+
+
+def _plan_work_item(root, change):
+    cfg = load_config(root)
+    links = cfg.get("links", {})
+    entry = (links.get("changes") or {}).get(change) or {}
+    wid = _int(entry.get("work_item"))
+    user_id = _int((cfg.get("project") or {}).get("tpad_user_id"))
+    plan = {
+        "action": "tpad_create_work_item" if wid is None else "tpad_update_work_item",
+        "link_path": f"changes.{change}",
+        "change": change,
+        "type": _work_item_type(change),
+        "title": change,
+        "description_format": "markdown",
+        "description": render_mirror_description(root, change),
+        "mirror_marker": MIRROR_MARKER,
+        "search_query": change,
+        "idempotency_key": f"think-spec-{change}-work-item",
+        "existing_work_item": wid,
+        "last_known_version": _int(entry.get("version")),
+        "assignee_id": user_id,
+        "verifier_id": user_id,
+        "note": "existing_work_item 非空则禁止 create，改走 update（先 tpad_get_work_item 取最新 "
+                "version 并核对 description 含 mirror_marker，不含说明被人工改过，停下问用户）；"
+                "为空则先按 search_query 用 tpad_list_work_items 查重复用，再带 idempotency_key 创建，"
+                "成功后立刻 link <link_path> <ID> --field work_item",
+    }
+    return plan
+
+
+def _plan_change_doc(root, change):
+    cfg = load_config(root)
+    proj = cfg.get("project", {})
+    links = cfg.get("links", {})
+    text, archived = render_change(root, change)
+    if not archived:
+        # 与 pending/_doc_meta 同一规则：进行中的变更不推知识库，也不登记未完成操作
+        return {"link_path": f"changes.{change}", "action": "skip",
+                "reason": "进行中的变更不推送知识库；归档后用 pending --json 取内容补推"}
+    entry = (links.get("changes") or {}).get(change) or {}
+    did = _int(entry.get("doc"))
+    cat = "bug" if change.startswith("fix-") else "change"
+    cats = proj.get("docshare_categories", {})
+    return {
+        "action": "docshare_create_doc" if did is None else "docshare_update_doc",
+        "link_path": f"changes.{change}",
+        "title": f"变更: {change}（{archived}）",
+        "category": cat,
+        "project_id": _int(proj.get("docshare_project_id")),
+        "category_id": _int(cats.get(cat)),
+        "existing_doc": did,
+        "content": text,
+        "post_action": None if did is None else "推送成功后执行 link <link_path> <existing_doc> 刷新 doc_hash，否则会一直显示待刷新",
+        "note": "existing_doc 非空用 docshare_update_doc；为空先 docshare_list_docs 按标题查重，"
+                "再创建并立刻 link <link_path> <文档ID>",
+    }
+
+
+def _plan_spec_doc(root, capability):
+    cfg = load_config(root)
+    proj = cfg.get("project", {})
+    links = cfg.get("links", {})
+    entry = (links.get("specs") or {}).get(capability) or {}
+    did = _int(entry.get("doc"))
+    cats = proj.get("docshare_categories", {})
+    return {
+        "action": "docshare_create_doc" if did is None else "docshare_update_doc",
+        "link_path": f"specs.{capability}",
+        "title": f"规格: {capability}",
+        "category": "spec",
+        "project_id": _int(proj.get("docshare_project_id")),
+        "category_id": _int(cats.get("spec")),
+        "existing_doc": did,
+        "content": render_spec(root, capability),
+        "post_action": None if did is None else "推送成功后执行 link <link_path> <existing_doc> 刷新 doc_hash，否则会一直显示待刷新",
+        "note": "existing_doc 非空用 docshare_update_doc；为空先按标题查重再创建，成功后 link 写回",
+    }
+
+
+def cmd_plan(args):
+    root = require_root()
+    if args.clear:
+        if args.spec:
+            path = f"specs.{args.spec}"
+        elif args.change:
+            path = f"changes.{args.change}"
+        else:
+            sys.exit("plan --clear 需要 <change> 或 --spec <capability>")
+        ops = [o for o in read_pending_ops(root) if o.get("path") != path]
+        write_pending_ops(root, ops)
+        print(f"已清除 {path} 的未完成外部操作标记。")
+        return
+    if args.spec and args.change:
+        sys.exit("plan 的 <change> 与 --spec <capability> 只能给一个")
+    if not args.spec and not args.change:
+        sys.exit("plan 需要 <change>，或 --spec <capability>")
+    out = {}
+    if args.spec:
+        out["spec_doc"] = _plan_spec_doc(root, args.spec)
+        if out["spec_doc"]["existing_doc"] is None:
+            _mark(args, root, f"specs.{args.spec}", "create_doc", title=out["spec_doc"]["title"])
+    else:
+        change = args.change
+        check_change_name(change)
+        find_change(root, change)  # 校验存在
+        if args.action in ("work-item", "all"):
+            out["work_item"] = _plan_work_item(root, change)
+            if out["work_item"]["existing_work_item"] is None:
+                _mark(args, root, f"changes.{change}", "create_work_item",
+                      idempotency_key=out["work_item"]["idempotency_key"], search_query=change)
+        if args.action in ("doc", "all"):
+            out["change_doc"] = _plan_change_doc(root, change)
+            if out["change_doc"]["action"] == "docshare_create_doc":
+                _mark(args, root, f"changes.{change}", "create_doc", title=out["change_doc"]["title"])
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
+def _mark(args, root, path, action, **detail):
+    """只在 --mark 时登记未完成操作：plan 多数时候是只读查询，登记了却没发起 create 会误报。"""
+    if args.mark:
+        mark_pending_op(root, path, action, **detail)
 
 
 LINK_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
@@ -795,19 +1144,25 @@ def _link_target_exists(root, section, key):
 
 
 def set_link(root, path, value, field="doc"):
-    """把 ID 写进 links.<section>.<key>.<field>（doc / work_item），只改对应那一行，
-    其余行、行尾注释、换行符（LF/CRLF）与 BOM 原样保留。"""
+    """把 ID 写进 links.<section>.<key>.<field>（doc / work_item / version），只改对应那一行，
+    其余行、行尾注释、换行符（LF/CRLF）与 BOM 原样保留。
+    field=doc 时自动附带当前导出内容的 doc_hash，供 pending 检测文档过期。"""
     section, _, key = path.partition(".")
     if section not in ("changes", "specs", "steering") or not key or "." in key:
         sys.exit("links 路径须为 changes.<变更名> / specs.<capability> / steering.<名>")
-    if field not in ("doc", "work_item"):
-        sys.exit("--field 只能是 doc 或 work_item")
+    if field not in ("doc", "work_item", "version"):
+        sys.exit("--field 只能是 doc、work_item 或 version")
     if not LINK_NAME_RE.fullmatch(key):
         sys.exit(f"名称非法: '{key}'。只能使用小写字母、数字、'-'、'_'，且以字母或数字开头")
     if _int(value) is None:
         sys.exit(f"ID 必须是正整数: {value}")
     if not _link_target_exists(root, section, key):
         sys.exit(f"{section}.{key} 对应的对象不存在，拒绝写入悬空链接")
+    extra = None
+    if field == "doc":
+        meta = _doc_meta(root, section, key)
+        if meta:
+            extra = ("doc_hash", block_hash(meta[2]))
     p = root / "config.yaml"
     raw = p.read_bytes()
     bom = raw.startswith(b"\xef\xbb\xbf")
@@ -829,6 +1184,12 @@ def set_link(root, path, value, field="doc"):
         trail = v[len(cut):].rstrip()
         return cut.strip(), (("   " + trail) if trail else "")
 
+    def apply(m):
+        m[field] = str(value)
+        if extra:
+            m[extra[0]] = extra[1]
+        return m
+
     for i, ln in enumerate(lines):
         line = ln.rstrip()
         if not line.strip() or line.lstrip().startswith("#"):
@@ -847,8 +1208,7 @@ def set_link(root, path, value, field="doc"):
         if v.startswith("{"):
             m = _inline_map(v)
             entry = m.get(key)
-            m[key] = dict(entry) if isinstance(entry, dict) else {}
-            m[key][field] = str(value)
+            m[key] = apply(dict(entry) if isinstance(entry, dict) else {})
             rewrite(i, k.strip(), m, trail)
             save()
             return
@@ -863,19 +1223,20 @@ def set_link(root, path, value, field="doc"):
                 if sk.strip() != key:
                     continue
                 sv, strail = split_trail(sv)
-                m = _inline_map(sv) if sv.startswith("{") else {}
-                m[field] = str(value)
+                m = apply(_inline_map(sv) if sv.startswith("{") else {})
                 rewrite(j, key, m, strail)
                 save()
                 return
-            lines.insert(i + 1, " " * (indent + 2) + f"{key}: {{{field}: {value}}}")
+            lines.insert(i + 1, " " * (indent + 2) + f"{key}: {_dump_inline(apply({}))}")
             save()
             return
     sys.exit(f"config.yaml 的 links 段里没有 {section}，无法写回 {path}")
 
 
 def cmd_link(args):
-    set_link(require_root(), args.path, args.doc, args.field)
+    root = require_root()
+    set_link(root, args.path, args.doc, args.field)
+    clear_pending_op(root, args.path, args.field)
     print(f"已写回 links.{args.path}.{args.field} = {args.doc}")
 
 def main():
@@ -899,7 +1260,13 @@ def main():
     p.set_defaults(fn=cmd_export_change)
     p = sub.add_parser("export-spec"); p.add_argument("capability"); p.set_defaults(fn=cmd_export_spec)
     p = sub.add_parser("pending"); p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_pending)
-    p = sub.add_parser("link"); p.add_argument("path"); p.add_argument("doc", type=int); p.add_argument("--field", default="doc", choices=("doc", "work_item")); p.set_defaults(fn=cmd_link)
+    p = sub.add_parser("link"); p.add_argument("path"); p.add_argument("doc", type=int)
+    p.add_argument("--field", default="doc", choices=("doc", "work_item", "version")); p.set_defaults(fn=cmd_link)
+    p = sub.add_parser("plan"); p.add_argument("change", nargs="?")
+    p.add_argument("--action", default="all", choices=("work-item", "doc", "all"))
+    p.add_argument("--spec"); p.add_argument("--clear", action="store_true")
+    p.add_argument("--mark", action="store_true", help="登记未完成操作（仅在真正发起 create 前使用）")
+    p.set_defaults(fn=cmd_plan)
     args = ap.parse_args()
     args.fn(args)
 

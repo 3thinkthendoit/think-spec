@@ -198,6 +198,10 @@ think-spec-init ──► think-spec-proposal ──► think-spec-apply ──�
 
 **注意**：推送失败不阻塞本地归档，缺失的文档会在 `status` / `pending` 中列为"待补推"。
 
+**并发保护**：`new` 会把主规格各需求块的哈希记到 `changes/<change>/.basis.json`。归档前若同一条需求已被别的归档改过，`validate` / `archive` 会报"基线偏离"并拒绝合并（之前是静默覆盖）；对照最新主规格更新增量后重试，或确认无误加 `--force`。
+
+**文档过期检测**：`link` 写回文档 ID 时会记录当时内容的哈希（`doc_hash`）。之后主规格 / 约定再被改动，`status` / `pending` 会把它列为"待刷新"（`mode=update`）。`docshare_update_doc` 推送后要用同一 ID 再 `link` 一次刷新哈希，否则会一直显示待刷新。
+
 ### 5. `think-spec-status` —— 只读查看
 
 **何时用**：想看进度、规格内容、绑定是否完整，或查知识库。
@@ -232,7 +236,7 @@ think-spec-init ──► think-spec-proposal ──► think-spec-apply ──�
 
 **D. 调整 / 删除已有需求**：用 `change-*` / `remove-*`。MODIFIED 必须整段重写需求；REMOVED 必须写 `**Reason**` 和 `**Migration**`。
 
-**E. 补推知识库**：外部推送失败后，`pending --json` 列出缺失项，AI 调 `docshare_create_doc` 并用 `link` 写回 ID。
+**E. 补推知识库**：外部推送失败后，`pending --json` 列出缺失（`mode=create`）与过期（`mode=update`）项，AI 调 `docshare_create_doc` / `docshare_update_doc` 并用 `link` 写回 ID。
 
 ## CLI 参考
 
@@ -245,17 +249,18 @@ python -X utf8 <skill_dir>/scripts/spec_cli.py <cmd>
 | 命令 | 说明 |
 |---|---|
 | `init` | 在当前目录创建 `.think-spec/`（上级已有则拒绝嵌套） |
-| `new <change>` | 从模板创建变更（`proposal.md` / `design.md` / `tasks.md`） |
+| `new <change>` | 从模板创建变更（`proposal.md` / `design.md` / `tasks.md`），并记录主规格基线哈希 |
 | `list` | 列出主规格与进行中的变更 |
-| `status [change]` | 任务进度与校验结果；无参时附带待补推文档 |
-| `validate <change>` | 校验增量格式、需求名、任务引用 |
+| `status [change]` | 任务进度与校验结果；无参时附带待补推 / 待刷新文档与未完成的外部操作 |
+| `validate <change>` | 校验增量格式、需求名、任务引用；主规格在创建变更后被改过会报"基线偏离" |
 | `sync <change> [--force]` | 把增量合并进主规格 |
 | `archive <change> [--force]` | 合并并归档；任务未完成需 `--force` |
 | `check [capability]` | 检查主规格自身格式 |
 | `export <change> [--with-specs]` | 导出变更记录（供推送知识库）；归档后只列涉及的主规格与文档 ID，`--with-specs` 才内嵌主规格全文 |
 | `export-spec <capability>` | 导出主规格（供推送知识库） |
-| `pending [--json]` | 列出应推送但缺少文档 ID 的对象 |
-| `link <links路径> <doc> [--field doc\|work_item]` | 把外部对象 ID 写回 `config.yaml`，保持注释与换行 |
+| `pending [--json]` | 列出待补推（缺文档 ID，`mode=create`）与待刷新（本地内容已变，`mode=update`）的文档 |
+| `link <links路径> <id> [--field doc\|work_item\|version]` | 把外部对象 ID 写回 `config.yaml`，保持注释与换行；写 `doc` 时记录内容哈希 |
+| `plan <change> [--action work-item\|doc\|all]` / `plan --spec <cap>` | 生成外部操作参数（幂等键、查重词、镜像描述骨架、标题 / 正文）；`--mark` 登记未完成操作，`--clear` 清除 |
 
 ## 目录结构
 

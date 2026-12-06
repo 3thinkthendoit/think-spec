@@ -32,8 +32,8 @@ description: 只读查看 think-spec 状态：主规格有哪些 capability 与�
     [x] <错误>
     ! <警告>
 待处理
-  - <外部同步缺失项>
+  - <外部同步缺失项 / 待刷新文档 / 未完成的外部操作>
 ```
 
-7. 给出下一步建议：有错误 → 修规格再继续；任务未完成 → `think-spec-apply`；全部完成且校验通过 → `think-spec-archive`；无变更 → `think-spec-proposal`；有待补推 → `spec_cli.py pending --json` 取内容逐项 `docshare_create_doc`，再用 `spec_cli.py link <links路径> <文档ID>` 写回。
+7. 给出下一步建议：有错误 → 修规格再继续（「基线偏离」表示主规格已被别的归档改过，先对照更新增量）；任务未完成 → `think-spec-apply`；全部完成且校验通过 → `think-spec-archive`；无变更 → `think-spec-proposal`；有待补推 → `spec_cli.py pending --json` 按 `mode` 逐项 create / update，create 的用 `spec_cli.py link <links路径> <文档ID>` 写回，update 的推送后用同一 ID 再 `link` 一次刷新 `doc_hash`；有"未完成的外部操作" → 先按它给的幂等键 / 查重词去远端查重，命中就 `link` 复用。
 8. 用户指定了 capability 名时，额外读 `specs/<capability>/spec.md` 并列出每条需求的名称与场景数。

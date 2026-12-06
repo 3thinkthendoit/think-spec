@@ -198,6 +198,10 @@ Change names may only contain lowercase letters, digits, `-`, `_`, and must star
 
 **Note**: a failed push does not block the local archive; missing docs are listed as "pending" by `status` / `pending`.
 
+**Concurrency guard**: `new` records the hash of every requirement block in the main specs to `changes/<change>/.basis.json`. If another archive has since changed one of those requirements, `validate` / `archive` reports "baseline drift" and refuses to merge (previously it silently overwrote). Update the delta against the latest main spec and retry, or pass `--force` after confirming.
+
+**Stale-doc detection**: `link` records a hash of the content (`doc_hash`) when writing a doc ID. If the main spec / steering file changes afterwards, `status` / `pending` lists it as stale (`mode=update`). After `docshare_update_doc`, run `link` again with the same ID to refresh the hash, otherwise it keeps showing as stale.
+
 ### 5. `think-spec-status` — Read-only view
 
 **When**: you want progress, spec content, binding completeness, or to query the KB.
@@ -232,7 +236,7 @@ Change names may only contain lowercase letters, digits, `-`, `_`, and must star
 
 **D. Change / remove an existing requirement**: use `change-*` / `remove-*`. MODIFIED must rewrite the entire requirement; REMOVED must include `**Reason**` and `**Migration**`.
 
-**E. Re-push to the KB**: after an external push fails, `pending --json` lists missing items; the AI calls `docshare_create_doc` and writes the ID back with `link`.
+**E. Re-push to the KB**: after an external push fails, `pending --json` lists missing (`mode=create`) and stale (`mode=update`) items; the AI calls `docshare_create_doc` / `docshare_update_doc` and writes the ID back with `link`.
 
 ## CLI Reference
 
@@ -245,17 +249,18 @@ python -X utf8 <skill_dir>/scripts/spec_cli.py <cmd>
 | Command | Description |
 |---|---|
 | `init` | Create `.think-spec/` in the current directory (refuses nesting if a parent already has one) |
-| `new <change>` | Create a change from templates (`proposal.md` / `design.md` / `tasks.md`) |
+| `new <change>` | Create a change from templates (`proposal.md` / `design.md` / `tasks.md`) and record the main-spec baseline hashes |
 | `list` | List main specs and in-flight changes |
-| `status [change]` | Task progress and validation results; with no argument, also lists pending docs |
-| `validate <change>` | Validate delta format, requirement names, and task references |
+| `status [change]` | Task progress and validation results; with no argument, also lists pending / stale docs and unfinished external operations |
+| `validate <change>` | Validate delta format, requirement names, and task references; reports "baseline drift" if the main spec changed after the change was created |
 | `sync <change> [--force]` | Merge deltas into the main specs |
 | `archive <change> [--force]` | Merge and archive; incomplete tasks require `--force` |
 | `check [capability]` | Check the main spec's own format |
 | `export <change> [--with-specs]` | Export the change record (for publishing to the KB); after archive it only lists the affected main specs and their doc IDs — pass `--with-specs` to embed the full main specs |
 | `export-spec <capability>` | Export a main spec (for publishing to the KB) |
-| `pending [--json]` | List objects that should be published but lack a doc ID |
-| `link <links-path> <doc> [--field doc\|work_item]` | Write an external object ID back to `config.yaml`, preserving comments and line endings |
+| `pending [--json]` | List docs to push (no doc ID yet, `mode=create`) and docs to refresh (local content changed, `mode=update`) |
+| `link <links-path> <id> [--field doc\|work_item\|version]` | Write an external object ID back to `config.yaml`, preserving comments and line endings; records a content hash for `doc` |
+| `plan <change> [--action work-item\|doc\|all]` / `plan --spec <cap>` | Generate external-operation parameters (idempotency key, search query, mirror description skeleton, title / content); `--mark` registers an unfinished operation, `--clear` removes it |
 
 ## Directory Layout
 

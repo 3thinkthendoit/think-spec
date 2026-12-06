@@ -298,5 +298,151 @@ class TestHappyPath(Base):
         self.assertTrue(all(isinstance(x["project_id"], int) for x in j))
 
 
+class TestBasisGuard(Base):
+    """基线哈希：创建变更后主规格被别的归档改过，再合并会覆盖 → 阻断（T-09）。"""
+
+    def _two(self):
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        self.change("change-1", "## MODIFIED Requirements\n\n" + req("X").replace("系统应当X", "甲"), reqnames="X")
+        self.change("change-2", "## MODIFIED Requirements\n\n" + req("X").replace("系统应当X", "乙"), reqnames="X")
+        c, _ = run(self.d, "archive", "change-1")
+        self.assertEqual(c, 0)
+
+    def test_blocks_overwrite_after_other_archived(self):
+        self._two()
+        c, o = run(self.d, "validate", "change-2")
+        self.assertNotEqual(c, 0)
+        self.assertIn("基线偏离", o)
+        c, _ = run(self.d, "archive", "change-2")
+        self.assertNotEqual(c, 0)
+        self.assertIn("甲", r_(self.T / "specs/a/spec.md"))
+        self.assertNotIn("乙", r_(self.T / "specs/a/spec.md"))
+        c, _ = run(self.d, "sync", "change-2", "--force")
+        self.assertEqual(c, 0)
+        self.assertIn("乙", r_(self.T / "specs/a/spec.md"))
+
+    def test_resync_and_disjoint_do_not_misfire(self):
+        w(self.T / "specs/a/spec.md", spec("a", ["X", "Y"]))
+        self.change("change-1", "## MODIFIED Requirements\n\n" + req("X").replace("系统应当X", "甲"), reqnames="X")
+        self.change("change-3", "## MODIFIED Requirements\n\n" + req("Y").replace("系统应当Y", "丙"), reqnames="Y")
+        c, _ = run(self.d, "sync", "change-1")
+        self.assertEqual(c, 0)
+        c, _ = run(self.d, "sync", "change-1")
+        self.assertEqual(c, 0, "重复 sync 不应误报基线偏离")
+        c, o = run(self.d, "archive", "change-3")
+        self.assertEqual(c, 0, o)
+
+    def test_removed_blocked_when_changed_since_new(self):
+        self._two()
+        (self.T / "changes/change-2/.basis.json").unlink()
+        self.change("remove-x", "## REMOVED Requirements\n\n### Requirement: X\n**Reason**: r\n**Migration**: m\n", reqnames="X")
+        w(self.T / "changes/remove-x/.basis.json", json.dumps({"a": {"X": "stale"}}))
+        c, o = run(self.d, "sync", "remove-x")
+        self.assertNotEqual(c, 0)
+        self.assertIn("基线偏离", o)
+
+    def test_legacy_change_without_basis(self):
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        self.change("legacy", "## MODIFIED Requirements\n\n" + req("X").replace("系统应当X", "甲"), reqnames="X")
+        (self.T / "changes/legacy/.basis.json").unlink()
+        c, _ = run(self.d, "sync", "legacy")
+        self.assertEqual(c, 0)
+        self.assertTrue((self.T / "changes/legacy/.basis.json").exists())
+
+
+class TestPlan(Base):
+    def test_work_item_plan(self):
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        self.change("add-q", "## ADDED Requirements\n\n" + req("Q"), reqnames="Q")
+        c, o = run(self.d, "plan", "add-q", "--action", "work-item", only_stdout=True)
+        self.assertEqual(c, 0)
+        j = json.loads(o)["work_item"]
+        self.assertEqual(j["action"], "tpad_create_work_item")
+        self.assertEqual(j["idempotency_key"], "think-spec-add-q-work-item")
+        self.assertEqual(j["type"], "requirement")
+        self.assertEqual(j["search_query"], "add-q")
+        self.assertIn(j["mirror_marker"], j["description"])
+        self.assertIn("【场景】s", j["description"])
+        self.assertEqual(j["description_format"], "markdown")
+        self.change("fix-q", "## MODIFIED Requirements\n\n" + req("X"), reqnames="X")
+        c, o = run(self.d, "plan", "fix-q", "--action", "work-item", only_stdout=True)
+        self.assertEqual(json.loads(o)["work_item"]["type"], "bug")
+
+    def test_doc_plan_and_spec_plan(self):
+        self.bind()
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        self.change("add-q", "## ADDED Requirements\n\n" + req("Q"), reqnames="Q")
+        c, _ = run(self.d, "archive", "add-q")
+        self.assertEqual(c, 0)
+        c, o = run(self.d, "plan", "add-q", "--action", "doc", only_stdout=True)
+        j = json.loads(o)["change_doc"]
+        self.assertEqual(j["action"], "docshare_create_doc")
+        self.assertEqual(j["project_id"], 8)
+        self.assertTrue(j["title"].startswith("变更: add-q"))
+        c, o = run(self.d, "plan", "--spec", "a", only_stdout=True)
+        j = json.loads(o)["spec_doc"]
+        self.assertEqual(j["title"], "规格: a")
+        self.assertIn("Purpose", j["content"])
+
+    def test_pending_ops_marked_then_cleared_by_link(self):
+        self.bind()
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        self.change("add-q", "## ADDED Requirements\n\n" + req("Q"), reqnames="Q")
+        # 进行中的变更不推知识库：plan 不得产出 create，也不登记
+        c, o = run(self.d, "plan", "add-q", "--mark", only_stdout=True)
+        j = json.loads(o)
+        self.assertEqual(j["change_doc"]["action"], "skip")
+        self.assertEqual([o["action"] for o in json.loads(r_(self.T / ".pending_ops.json"))], ["create_work_item"])
+        run(self.d, "plan", "add-q", "--clear")
+        c, _ = run(self.d, "archive", "add-q")
+        self.assertEqual(c, 0)
+        # 不带 --mark 的 plan 是只读查询：不登记，避免放弃后 status 一直误报
+        run(self.d, "plan", "add-q")
+        self.assertFalse((self.T / ".pending_ops.json").exists())
+        run(self.d, "plan", "add-q", "--mark")
+        ops = json.loads(r_(self.T / ".pending_ops.json"))
+        self.assertEqual({o["action"] for o in ops}, {"create_work_item", "create_doc"})
+        c, o = run(self.d, "status")
+        self.assertIn("未完成的外部操作", o)
+        self.assertIn("think-spec-add-q-work-item", o)
+        run(self.d, "link", "changes.add-q", "5", "--field", "work_item")
+        run(self.d, "link", "changes.add-q", "3", "--field", "version")
+        c, o = run(self.d, "plan", "add-q", "--action", "work-item", only_stdout=True)
+        j = json.loads(o)["work_item"]
+        self.assertEqual(j["action"], "tpad_update_work_item")
+        self.assertEqual((j["existing_work_item"], j["last_known_version"]), (5, 3))
+        self.assertEqual([o["action"] for o in json.loads(r_(self.T / ".pending_ops.json"))], ["create_doc"])
+        # 已有文档时 plan 给出 update + 重新 link 刷 doc_hash 的提示
+        run(self.d, "link", "changes.add-q", "4")
+        self.assertFalse((self.T / ".pending_ops.json").exists(), "doc 写回应清掉 create_doc 标记")
+        c, o = run(self.d, "plan", "add-q", "--action", "doc", only_stdout=True)
+        j = json.loads(o)["change_doc"]
+        self.assertEqual((j["action"], j["existing_doc"]), ("docshare_update_doc", 4))
+        self.assertIn("link", j["post_action"])
+
+    def test_rejects_change_and_spec_together(self):
+        c, o = run(self.d, "plan", "x", "--spec", "a")
+        self.assertNotEqual(c, 0)
+        self.assertIn("只能给一个", o)
+
+
+class TestStaleDocs(Base):
+    def test_stale_doc_detected_and_refreshed(self):
+        self.bind()
+        w(self.T / "specs/a/spec.md", spec("a", ["X"]))
+        run(self.d, "link", "specs.a", "10")
+        c, o = run(self.d, "pending", "--json", only_stdout=True)
+        self.assertEqual(json.loads(o), [])
+        w(self.T / "specs/a/spec.md", spec("a", ["X", "Y"]))
+        c, o = run(self.d, "pending", "--json", only_stdout=True)
+        rec = json.loads(o)[0]
+        self.assertEqual((rec["mode"], rec["doc_id"], rec["link"]), ("update", 10, "specs.a"))
+        c, o = run(self.d, "status")
+        self.assertIn("待刷新", o)
+        run(self.d, "link", "specs.a", "10")
+        c, o = run(self.d, "pending", "--json", only_stdout=True)
+        self.assertEqual(json.loads(o), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

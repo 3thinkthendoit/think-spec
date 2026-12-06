@@ -14,7 +14,7 @@ links:
   steering: {product: {doc: 8600}}                          # steering 文件 ↔ 约定文档
 ```
 
-**铁律**：任何 create 之前先查 `links`；有 ID 就 update，没有才 create，并把 ID 写回 `links`。所有写操作结果都要落到 `config.yaml`，否则下次会重复创建。反过来，`links` 里没有也不等于远端没有：创建成功但 `links` 没来得及写回（调用被取消、会话中断）时会留下孤儿对象，所以 create 之前还要按名字在远端查一次（工作项见下文「工作项查重与幂等」）。
+**铁律**：任何 create 之前先查 `links`；有 ID 就 update，没有才 create，并把 ID 写回 `links`。所有写操作结果都要落到 `config.yaml`，否则下次会重复创建。反过来，`links` 里没有也不等于远端没有：创建成功但 `links` 没来得及写回（调用被取消、会话中断）时会留下孤儿对象，所以 create 之前还要按名字在远端查一次（工作项见下文「工作项查重与幂等」）。`spec_cli.py plan` 本身是只读查询，不登记任何东西；只有带 `--mark` 且即将真正发起 create 的那次运行才会把操作登记到 `.think-spec/.pending_ops.json`，`link` 写回时清除；会话中断后 `status` 会直接列出「未完成的外部操作」及其幂等键 / 查重词，先按它查重复用再决定是否重建，确认放弃时用 `plan <change> --clear` 清掉。`.pending_ops.json` 与 `config.yaml` 的读改写没有加锁，不要并行跑两个 archive / link。
 
 ## 1. think-tpad（tpad MCP）
 
@@ -55,15 +55,15 @@ links:
 
 ### 待补推与幂等补推
 
-- `spec_cli.py status`（无参）与 `spec_cli.py pending` 会列出知识库里应有、但 `links` 里没有文档 ID 的对象：有内容的 steering、每个有需求的主规格、每个已归档变更（进行中的变更不推）。判定看的是 `doc`：`links.changes.<名>` 下只有 `work_item` 没有 `doc` 仍算待补推。`project.docshare_project_id` 未绑定时 `pending` 直接说明"未绑定"，`pending --json` 输出 `[]`。
-- 写回链接一律用 `spec_cli.py link <links 路径> <ID> [--field doc|work_item]`（默认 `doc`；建完工作项用 `--field work_item`），不要手改 `config.yaml`。它会校验名称与目标存在、ID 为正整数，并保持原换行符与注释。
-- 补推流程：`spec_cli.py pending --json` → 对每项调 `docshare_create_doc`（参数已含 `project_id` / `category_id` / `title` / `content`）→ `spec_cli.py link <links 路径> <文档 ID>` 写回。JSON 里 `category_id` 为空说明分类未绑定，先补 `project.docshare_categories`。
-- 已有 ID 的对象改用 `docshare_update_doc`，内容同样从 `export` / `export-spec` 取。
+- `spec_cli.py status`（无参）与 `spec_cli.py pending` 会列出两类对象：**待补推**（`links` 里没有文档 ID：有内容的 steering、每个有需求的主规格、每个已归档变更；判定看的是 `doc`，只有 `work_item` 仍算待补推）和**待刷新**（已有 `doc`，但 `link` 写回时记下的 `doc_hash` 与当前导出内容不一致，即本地改过而知识库没跟上；老链接没记哈希的无法判定，跳过）。`project.docshare_project_id` 未绑定时 `pending` 直接说明"未绑定"，`pending --json` 输出 `[]`。
+- `pending --json` 每项带 `mode`：`create`（`doc_id` 为空 → `docshare_create_doc`，成功后 `link` 写回新 ID）或 `update`（`doc_id` 非空 → `docshare_update_doc`，不要对它再 create；推送成功后仍要 `link <links路径> <同一 doc_id>` 一次，否则 `doc_hash` 不更新会一直显示待刷新）。
+- 写回链接一律用 `spec_cli.py link <links 路径> <ID> [--field doc|work_item|version]`（默认 `doc`；建完工作项用 `--field work_item`），不要手改 `config.yaml`。它会校验名称与目标存在、ID 为正整数，保持原换行符与注释，写 `doc` 时自动记录 `doc_hash`，并清除 plan 登记的未完成操作。
+- 推送单个对象前可运行 `spec_cli.py plan <change> --action doc` 或 `spec_cli.py plan --spec <capability>`，输出 `action`（create/update）、标题、分类与正文；进行中的变更返回 `action: skip`（不推知识库）。`<change>` 与 `--spec` 只能给一个。
 - 变更记录不内嵌合并后的主规格全文，只在「涉及的主规格」下列出 capability 与 `links.specs.<capability>.doc` 的文档 ID：主规格已有独立文档，内嵌会让多 capability 的变更记录成倍膨胀，且随主规格更新而过期。需要自包含文档时用 `export <name> --with-specs`。
 
 ### requirement / bug 描述的生成（只读镜像）
 
-描述由 AI 从本地文件渲染，固定结构，不贴全文：
+描述骨架由 `spec_cli.py plan <change> --action work-item` 生成（JSON），AI 只需把 `description` 里标注「AI 补」的句子填上（摘要/现象），其余小节机械生成、不要改动，结构与标记每次一致（漂移检测依赖它）：
 
 ```
 【摘要】proposal「为什么 + 目标」各 1–2 句
@@ -98,11 +98,11 @@ links:
 
 ### 镜像漂移检测
 
-proposal 阶段 1 开头，若 `links.changes.<name>.work_item` 已存在：`tpad_get_work_item` 对比描述末尾是否有 `think-spec 镜像` 标记。没有 → 说明有人在界面上改过，停下来把差异给用户。
+proposal 阶段 1 开头，若 plan 输出的 `action` 是 `tpad_update_work_item`：`tpad_get_work_item` 取最新 `version` 与描述，核对描述含 `mirror_marker`（plan 原样给出）。没有 → 说明有人在界面上改过，停下来把差异给用户。`version` 直接用刚取到的值；`last_known_version` 只是上次写回时的参考（`link <path> <version> --field version` 记录），与远端不一致说明别处改过，先看差异再更新。
 
 ### 工作项查重与幂等
 
-`tpad_create_work_item` 的 `idempotencyKey` 缺省是"每次调用自动生成"，重试时后端会当成一个新请求——只靠缺省值防不了重复创建。后端的幂等记录按（操作者, 项目, 键）保存 24 小时：同键同内容返回上次的结果，同键不同内容报 `409 IDEMPOTENCY_CONFLICT`。所以每次新建工作项前按顺序做：
+`tpad_create_work_item` 的 `idempotencyKey` 缺省是"每次调用自动生成"，重试时后端会当成一个新请求——只靠缺省值防不了重复创建。后端的幂等记录按（操作者, 项目, 键）保存 24 小时：同键同内容返回上次的结果，同键不同内容报 `409 IDEMPOTENCY_CONFLICT`。每次新建工作项前先运行 `spec_cli.py plan <change> --action work-item`：幂等键、查重词、镜像标记、`descriptionFormat`、`assigneeId` / `verifierId` 全部由它算好，原样传给 MCP，不要自己拼。确认要创建时再运行一次 `plan <change> --action work-item --mark`，它会在 `.think-spec/.pending_ops.json` 登记"即将 create"，`link --field work_item` 写回时自动清除。然后按顺序做：
 
 1. `links.changes.<change>.work_item` 有值 → 直接用，不创建。
 2. `tpad_list_work_items`，`q` 传变更名。镜像的标题以 `<change>` 开头、描述的【规格路径】也含变更名，两者都能命中。对命中项看两个条件：标题以 `<change>` 开头，且描述末尾有 `think-spec 镜像` 标记。都满足 → 复用这条，`spec_cli.py link changes.<change> <ID> --field work_item` 补写 `links`。
